@@ -45,6 +45,7 @@ type Request struct {
 	Model      string
 	CWD        string
 	Effort     string // optional: low|medium|high|xhigh|max
+	Agent      string // optional: kiro agent profile name (--agent)
 	AllowShell bool
 	ResumeID   string // optional: continue an existing session
 	Timeout    time.Duration
@@ -81,6 +82,9 @@ func Run(ctx context.Context, bin string, req Request) (*Result, error) {
 	}
 	if req.Effort != "" {
 		args = append(args, "--effort", req.Effort)
+	}
+	if req.Agent != "" {
+		args = append(args, "--agent", req.Agent)
 	}
 	if req.ResumeID != "" {
 		args = append(args, "--resume-id", req.ResumeID)

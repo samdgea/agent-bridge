@@ -26,6 +26,12 @@ type Entry struct {
 	DurationMS int64     `json:"duration_ms"`
 	Prompt     string    `json:"prompt_preview,omitempty"`
 	Error      string    `json:"error,omitempty"`
+	// Agent is the kiro agent profile used, when any.
+	Agent string `json:"agent,omitempty"`
+	// MCPServers lists the NAMES of allowlisted MCP servers forwarded
+	// to an agy worker. Names only — never their definitions or env
+	// values, which may carry secrets.
+	MCPServers []string `json:"mcp_servers,omitempty"`
 }
 
 // Logger appends entries to delegations.jsonl in a state directory.

@@ -62,11 +62,50 @@ You have two worker pools via the `agent-bridge` MCP server:
 Prefer the cheapest model that can plausibly do the job well. Escalate
 only when a cheaper worker's result is not good enough.
 
+## Skills (MCP prompts) — attach the right instructions
+
+The bridge serves **skills** as MCP prompts (`prompts/list`,
+`prompts/get`). A skill is a pre-written instruction pack for one
+kind of task. When a delegation matches a skill, fetch it with
+`prompts/get` (passing its arguments) and use the returned text as
+the worker's brief (adding task-specific context). The returned
+text starts with the skill's suggested pool/model — follow it
+unless you have a concrete reason not to.
+
+| Task | Skill (prompt) | Pool | Profile / model |
+|---|---|---|---|
+| Code review of a change | `code-review` | kiro | `agent: "reviewer"`, `claude-sonnet-5.5` |
+| Write tests for changed code | `test-writer` | kiro | `claude-sonnet-5.5` |
+| Mechanical bulk refactor / boilerplate | `bulk-refactor` | kiro | `agent: "bulk-coder"`, `qwen3-coder-next` |
+| Research / gather information | *(brief directly)* | kiro | `agent: "researcher"`, `claude-haiku-5.5` |
+| Gemini-ecosystem or giant-context work | *(brief directly)* | agy | `carbon` (or `neon` / `hydrogen`) |
+
+Kiro **agent profiles** (`agent` parameter) pin a worker's role:
+its own prompt, tools and MCP servers. Prefer a profile when one
+matches the task's responsibility — `reviewer` for review (it
+cannot edit), `bulk-coder` for cheap mechanical work, `researcher`
+for read-only investigation.
+
+## MCP servers for agy workers (allowlist only)
+
+`delegate_agy` accepts `mcp_servers: ["name", ...]` to give the agy
+worker access to MCP servers for that one session.
+
+- Only servers **registered by the user in the bridge config**
+  exist. You know a name is available only because it worked before
+  or the user told you; you cannot list the config yourself.
+- **Never invent a server definition or a name.** If a task needs an
+  MCP server that is not available, tell the user which server you
+  need registered in the bridge config instead of guessing.
+- Forward the minimum: pass only the servers the task actually
+  needs, only for that delegation.
+
 ## Delegation discipline
 
 1. **Brief completely.** A worker does not see this conversation. Put
    everything it needs into `prompt`: goal, relevant files, constraints,
-   definition of done.
+   definition of done. When a skill (prompt) matches the task, fetch it
+   and use its text as the brief instead of writing your own.
 2. **One clear task per delegation.** Split big work into sub-tasks and
    delegate them separately (in parallel when independent).
 3. **Iterate with `kiro_continue`** using the returned `session_id`

@@ -3,8 +3,10 @@
 // standard library only.
 //
 // It supports the subset of MCP an orchestrator needs from
-// agent-bridge: initialize, ping, tools/list and tools/call.
-// Diagnostics go to stderr; stdout carries protocol messages only.
+// agent-bridge: initialize, ping, tools/list, tools/call, and —
+// when a prompt provider is attached — prompts/list and
+// prompts/get. Diagnostics go to stderr; stdout carries protocol
+// messages only.
 package mcp
 
 import (
@@ -62,12 +64,46 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 
+// PromptDef is the prompts/list entry for one prompt.
+type PromptDef struct {
+	Name        string      `json:"name"`
+	Description string      `json:"description,omitempty"`
+	Arguments   []PromptArg `json:"arguments,omitempty"`
+}
+
+// PromptArg describes one argument a prompt accepts.
+type PromptArg struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Required    bool   `json:"required"`
+}
+
+// PromptMessage is one message of a prompts/get result.
+type PromptMessage struct {
+	Role    string      `json:"role"`
+	Content contentItem `json:"content"`
+}
+
+// PromptResult is the prompts/get result.
+type PromptResult struct {
+	Description string          `json:"description,omitempty"`
+	Messages    []PromptMessage `json:"messages"`
+}
+
+// PromptProvider supplies prompts/list and prompts/get. When a
+// Server has one, it advertises the prompts capability.
+type PromptProvider interface {
+	ListPrompts() []PromptDef
+	GetPrompt(name string, args map[string]string) (PromptResult, error)
+}
+
 // Server is an MCP stdio server. Construct with New, run with Serve.
 type Server struct {
 	name    string
 	version string
 	tools   []Tool
 	byName  map[string]*Tool
+	prompts PromptProvider
 
 	outMu sync.Mutex
 	out   *bufio.Writer
@@ -83,6 +119,10 @@ func New(name, version string, tools []Tool) *Server {
 	}
 	return s
 }
+
+// SetPrompts attaches a prompt provider; the server then advertises
+// the prompts capability and answers prompts/list and prompts/get.
+func (s *Server) SetPrompts(p PromptProvider) { s.prompts = p }
 
 // Serve reads newline-delimited JSON-RPC from in until EOF, handling
 // requests concurrently, and waits for in-flight calls to finish
@@ -141,13 +181,42 @@ func (s *Server) handle(ctx context.Context, req *rpcRequest) rpcResponse {
 		if version == "" {
 			version = ProtocolVersion
 		}
+		caps := map[string]any{"tools": map[string]any{}}
+		if s.prompts != nil {
+			caps["prompts"] = map[string]any{}
+		}
 		resp.Result = map[string]any{
 			"protocolVersion": version,
-			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"capabilities":    caps,
 			"serverInfo":      map[string]any{"name": s.name, "version": s.version},
 		}
 	case "ping":
 		resp.Result = map[string]any{}
+	case "prompts/list":
+		if s.prompts == nil {
+			resp.Error = &rpcError{Code: -32601, Message: "prompts not supported"}
+			break
+		}
+		resp.Result = map[string]any{"prompts": s.prompts.ListPrompts()}
+	case "prompts/get":
+		if s.prompts == nil {
+			resp.Error = &rpcError{Code: -32601, Message: "prompts not supported"}
+			break
+		}
+		var p struct {
+			Name      string            `json:"name"`
+			Arguments map[string]string `json:"arguments"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil || p.Name == "" {
+			resp.Error = &rpcError{Code: -32602, Message: "prompts/get requires a prompt name"}
+			break
+		}
+		result, err := s.prompts.GetPrompt(p.Name, p.Arguments)
+		if err != nil {
+			resp.Error = &rpcError{Code: -32602, Message: err.Error()}
+			break
+		}
+		resp.Result = result
 	case "tools/list":
 		defs := make([]ToolDef, 0, len(s.tools))
 		for _, t := range s.tools {
@@ -175,6 +244,12 @@ type callResultWire struct {
 type contentItem struct {
 	Type string `json:"type"`
 	Text string `json:"text"`
+}
+
+// TextContent builds a text content item (used by prompt providers
+// in other packages, which cannot name contentItem directly).
+func TextContent(text string) contentItem {
+	return contentItem{Type: "text", Text: text}
 }
 
 func (s *Server) call(ctx context.Context, raw json.RawMessage) callResultWire {

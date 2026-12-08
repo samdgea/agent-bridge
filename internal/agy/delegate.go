@@ -18,6 +18,10 @@ type Request struct {
 	Model   string // codename (neon|carbon|hydrogen) or full modelId
 	CWD     string
 	Timeout time.Duration
+	// MCPServers are allowlist-resolved MCP server definitions handed
+	// to the agent in session/new. Resolution from names happens in
+	// the caller (internal/config); Delegate only forwards them.
+	MCPServers []acp.MCPServer
 }
 
 // Result is the outcome of a completed delegation.
@@ -49,7 +53,7 @@ func Delegate(ctx context.Context, bin string, req Request) (*Result, error) {
 	if err := client.Start(ctx); err != nil {
 		return nil, err
 	}
-	sid, err := client.NewSession(ctx)
+	sid, err := client.NewSession(ctx, req.MCPServers)
 	if err != nil {
 		return nil, fmt.Errorf("acp session/new: %w", err)
 	}

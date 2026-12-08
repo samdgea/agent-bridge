@@ -8,9 +8,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
+	"github.com/samdgea/agent-bridge/internal/acp"
 	"github.com/samdgea/agent-bridge/internal/agy"
+	"github.com/samdgea/agent-bridge/internal/config"
 	"github.com/samdgea/agent-bridge/internal/guard"
 	"github.com/samdgea/agent-bridge/internal/kiro"
 	"github.com/samdgea/agent-bridge/internal/logx"
@@ -30,6 +33,10 @@ type Deps struct {
 	KiroBin string
 	Logger  *logx.Logger
 	Models  *kiro.ModelLister
+	// Config is the bridge config carrying the MCP server allowlist
+	// for delegate_agy. Nil means an empty allowlist: no MCP server
+	// can be forwarded.
+	Config *config.Config
 }
 
 // All returns the MCP tool set in tools/list order.
@@ -38,13 +45,14 @@ func All(d *Deps) []mcp.Tool {
 		{
 			Def: mcp.ToolDef{
 				Name:        "delegate_agy",
-				Description: "Delegate a task to an Antigravity (agy) worker via ACP. The worker runs `agy acp --sandbox` in cwd with the chosen Gemini model (codename neon, carbon or hydrogen; default carbon). Opus models are banned by a hard cost guardrail. Returns the worker's final text.",
+				Description: "Delegate a task to an Antigravity (agy) worker via ACP. The worker runs `agy acp --sandbox` in cwd with the chosen Gemini model (codename neon, carbon or hydrogen; default carbon). Opus models are banned by a hard cost guardrail. Optionally forward MCP servers to the worker with mcp_servers: names only, resolved against the owner's allowlist in the bridge config — unknown names are rejected before anything spawns. Returns the worker's final text.",
 				InputSchema: json.RawMessage(`{
 					"type": "object",
 					"properties": {
 						"prompt": {"type": "string", "description": "The task for the worker."},
 						"model": {"type": "string", "enum": ["neon", "carbon", "hydrogen"], "default": "carbon", "description": "Antigravity model codename."},
 						"cwd": {"type": "string", "description": "Working directory (repository) the worker runs in."},
+						"mcp_servers": {"type": "array", "items": {"type": "string"}, "description": "Names of MCP servers to forward to the worker. Must exist in the bridge config allowlist."},
 						"timeout_seconds": {"type": "integer", "default": 900}
 					},
 					"required": ["prompt", "cwd"]
@@ -55,7 +63,7 @@ func All(d *Deps) []mcp.Tool {
 		{
 			Def: mcp.ToolDef{
 				Name:        "delegate_kiro",
-				Description: "Delegate a task to a kiro-cli worker (headless). model is a kiro model_id (default claude-sonnet-5.5); gpt-5.6-sol is banned by a hard cost guardrail. The worker gets a restricted tool set (fs_read, fs_write, grep, glob, code); set allow_shell=true only when the task truly needs shell execution. Returns the worker's final text and its session_id (usable with kiro_continue).",
+				Description: "Delegate a task to a kiro-cli worker (headless). model is a kiro model_id (default claude-sonnet-5.5); gpt-5.6-sol is banned by a hard cost guardrail. The worker gets a restricted tool set (fs_read, fs_write, grep, glob, code); set allow_shell=true only when the task truly needs shell execution. Optionally run the worker under a kiro agent profile (agent) so it uses that profile's own prompt, tools and MCP servers. Returns the worker's final text and its session_id (usable with kiro_continue).",
 				InputSchema: json.RawMessage(`{
 					"type": "object",
 					"properties": {
@@ -63,6 +71,7 @@ func All(d *Deps) []mcp.Tool {
 						"model": {"type": "string", "default": "claude-sonnet-5.5", "description": "Kiro model_id; see kiro_models."},
 						"cwd": {"type": "string", "description": "Working directory (repository) the worker runs in."},
 						"effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Optional effort level."},
+						"agent": {"type": "string", "description": "Optional kiro agent profile name (--agent), e.g. reviewer, bulk-coder, researcher."},
 						"allow_shell": {"type": "boolean", "default": false, "description": "Also trust the shell/execute tool."},
 						"timeout_seconds": {"type": "integer", "default": 900}
 					},
@@ -82,6 +91,7 @@ func All(d *Deps) []mcp.Tool {
 						"prompt": {"type": "string", "description": "The follow-up task."},
 						"cwd": {"type": "string", "description": "Working directory the session runs in."},
 						"model": {"type": "string", "description": "Optional kiro model_id override."},
+						"agent": {"type": "string", "description": "Optional kiro agent profile name (--agent)."},
 						"timeout_seconds": {"type": "integer", "default": 900}
 					},
 					"required": ["session_id", "prompt", "cwd"]
@@ -103,10 +113,11 @@ func All(d *Deps) []mcp.Tool {
 // --- argument shapes ---
 
 type agyArgs struct {
-	Prompt         string `json:"prompt"`
-	Model          string `json:"model"`
-	CWD            string `json:"cwd"`
-	TimeoutSeconds int    `json:"timeout_seconds"`
+	Prompt         string   `json:"prompt"`
+	Model          string   `json:"model"`
+	CWD            string   `json:"cwd"`
+	MCPServers     []string `json:"mcp_servers"`
+	TimeoutSeconds int      `json:"timeout_seconds"`
 }
 
 type kiroArgs struct {
@@ -114,6 +125,7 @@ type kiroArgs struct {
 	Model          string `json:"model"`
 	CWD            string `json:"cwd"`
 	Effort         string `json:"effort"`
+	Agent          string `json:"agent"`
 	AllowShell     bool   `json:"allow_shell"`
 	TimeoutSeconds int    `json:"timeout_seconds"`
 }
@@ -123,6 +135,7 @@ type continueArgs struct {
 	Prompt         string `json:"prompt"`
 	CWD            string `json:"cwd"`
 	Model          string `json:"model"`
+	Agent          string `json:"agent"`
 	TimeoutSeconds int    `json:"timeout_seconds"`
 }
 
@@ -175,20 +188,42 @@ func (d *Deps) delegateAgy(ctx context.Context, raw json.RawMessage) mcp.CallRes
 		entry.Status, entry.Error = "error", err.Error()
 		return errRes(err.Error())
 	}
+	// Resolve forwarded MCP servers against the allowlist BEFORE
+	// spawning anything: an unknown name fails here, and only the
+	// server names (never env values) go to the delegation log.
+	entry.MCPServers = a.MCPServers
+	var mcpServers []acp.MCPServer
+	if len(a.MCPServers) > 0 {
+		if d.Config == nil {
+			entry.Status, entry.Error = "error", "mcp_servers requested but the bridge has no config allowlist"
+			return errRes(entry.Error)
+		}
+		resolved, err := d.Config.Resolve(a.MCPServers)
+		if err != nil {
+			entry.Status, entry.Error = "error", err.Error()
+			return errRes(err.Error())
+		}
+		mcpServers = resolved
+	}
 	res, err := agy.Delegate(ctx, d.AgyBin, agy.Request{
-		Prompt:  a.Prompt,
-		Model:   a.Model,
-		CWD:     a.CWD,
-		Timeout: timeoutOrDefault(a.TimeoutSeconds),
+		Prompt:     a.Prompt,
+		Model:      a.Model,
+		CWD:        a.CWD,
+		Timeout:    timeoutOrDefault(a.TimeoutSeconds),
+		MCPServers: mcpServers,
 	})
 	if err != nil {
 		entry.Status, entry.Error = "error", err.Error()
 		return errRes("delegate_agy failed: " + err.Error())
 	}
 	entry.Status = "ok"
-	return mcp.CallResult{Text: fmt.Sprintf(
-		"[delegate_agy model=%s model_id=%s stop_reason=%s duration=%s]\n%s",
-		res.Model, res.ModelID, res.StopReason, res.Duration.Round(time.Millisecond), res.Text)}
+	header := fmt.Sprintf("[delegate_agy model=%s model_id=%s stop_reason=%s duration=%s",
+		res.Model, res.ModelID, res.StopReason, res.Duration.Round(time.Millisecond))
+	if len(a.MCPServers) > 0 {
+		header += fmt.Sprintf(" mcp_servers=%s", strings.Join(a.MCPServers, ","))
+	}
+	header += "]"
+	return mcp.CallResult{Text: header + "\n" + res.Text}
 }
 
 func (d *Deps) delegateKiro(ctx context.Context, raw json.RawMessage) mcp.CallResult {
@@ -214,6 +249,7 @@ func (d *Deps) kiroContinue(ctx context.Context, raw json.RawMessage) mcp.CallRe
 		Prompt:         a.Prompt,
 		Model:          a.Model,
 		CWD:            a.CWD,
+		Agent:          a.Agent,
 		TimeoutSeconds: a.TimeoutSeconds,
 	})
 }
@@ -223,7 +259,7 @@ func (d *Deps) runKiro(ctx context.Context, tool, resumeID string, a kiroArgs) m
 	if a.Model == "" {
 		a.Model = DefaultKiroModel
 	}
-	entry := logx.Entry{Tool: tool, Pool: "kiro", Model: a.Model, CWD: a.CWD, Prompt: logx.Preview(a.Prompt)}
+	entry := logx.Entry{Tool: tool, Pool: "kiro", Model: a.Model, CWD: a.CWD, Prompt: logx.Preview(a.Prompt), Agent: a.Agent}
 	defer func() {
 		entry.DurationMS = time.Since(start).Milliseconds()
 		d.Logger.Log(entry)
@@ -245,6 +281,7 @@ func (d *Deps) runKiro(ctx context.Context, tool, resumeID string, a kiroArgs) m
 		Model:      a.Model,
 		CWD:        a.CWD,
 		Effort:     a.Effort,
+		Agent:      a.Agent,
 		AllowShell: a.AllowShell,
 		ResumeID:   resumeID,
 		Timeout:    timeoutOrDefault(a.TimeoutSeconds),
@@ -255,6 +292,9 @@ func (d *Deps) runKiro(ctx context.Context, tool, resumeID string, a kiroArgs) m
 	}
 	entry.Status = "ok"
 	header := fmt.Sprintf("[%s model=%s duration=%s", tool, res.Model, res.Duration.Round(time.Millisecond))
+	if a.Agent != "" {
+		header += " agent=" + a.Agent
+	}
 	if res.SessionID != "" {
 		header += " session_id=" + res.SessionID
 	}

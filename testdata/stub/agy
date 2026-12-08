@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Stub agy for agent-bridge smoke tests.
+
+Speaks just enough ACP (JSON-RPC 2.0, newline-delimited stdio) for
+the bridge's real ACP client to complete a delegation:
+
+  initialize     -> empty capabilities result
+  session/new    -> saves the received params as JSON to the file
+                    named by $STUB_AGY_CAPTURE (so tests can assert
+                    what the bridge forwarded, e.g. mcpServers),
+                    then returns a sessionId
+  session/prompt -> emits one session/update agent_message_chunk,
+                    then returns {"stopReason": "end_turn"}
+  anything else with an id -> {} result
+  notifications  -> ignored
+
+Also answers `agy models` (used by the bridge to resolve model
+codenames) with a one-line list.
+"""
+import json
+import os
+import sys
+
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "models":
+        print("carbon")
+        return 0
+
+    capture = os.environ.get("STUB_AGY_CAPTURE", "")
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        method = msg.get("method")
+        mid = msg.get("id")
+        if method == "initialize":
+            send({"jsonrpc": "2.0", "id": mid, "result": {
+                "protocolVersion": 1,
+                "capabilities": {},
+                "agentInfo": {"name": "stub-agy", "version": "0"},
+            }})
+        elif method == "session/new":
+            if capture:
+                with open(capture, "w") as f:
+                    json.dump(msg.get("params", {}), f)
+            send({"jsonrpc": "2.0", "id": mid,
+                  "result": {"sessionId": "sess-stub-agy-1"}})
+        elif method == "session/prompt":
+            sid = msg.get("params", {}).get("sessionId", "")
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": sid,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "stub agy jawaban."},
+                },
+            }})
+            send({"jsonrpc": "2.0", "id": mid,
+                  "result": {"stopReason": "end_turn"}})
+        elif mid is not None:
+            send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

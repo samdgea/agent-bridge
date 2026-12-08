@@ -35,6 +35,24 @@ type ContentBlock struct {
 // TextBlock builds a text content block.
 func TextBlock(s string) ContentBlock { return ContentBlock{Type: "text", Text: s} }
 
+// EnvVar is one environment variable of an MCP server definition, in
+// the shape ACP expects inside a session/new mcpServers entry.
+type EnvVar struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// MCPServer is one stdio MCP server definition handed to the agent in
+// session/new, in the shape ACP expects. agent-bridge only ever sends
+// servers that were resolved from its own allowlist config (see
+// internal/config); callers cannot inject arbitrary definitions.
+type MCPServer struct {
+	Name    string   `json:"name"`
+	Command string   `json:"command"`
+	Args    []string `json:"args"`
+	Env     []EnvVar `json:"env"`
+}
+
 // ImageBlock builds an image content block from base64 data.
 func ImageBlock(data, mime string) ContentBlock {
 	return ContentBlock{Type: "image", Data: data, MimeType: mime}
@@ -336,10 +354,15 @@ func (c *Client) notify(method string, params any) {
 }
 
 // NewSession opens an ACP session rooted at the wrapper work directory.
-func (c *Client) NewSession(ctx context.Context) (string, error) {
+// servers are the (already allowlist-resolved) MCP servers the agent
+// may use in this session; nil sends an empty list, as before.
+func (c *Client) NewSession(ctx context.Context, servers []MCPServer) (string, error) {
+	if servers == nil {
+		servers = []MCPServer{}
+	}
 	res, err := c.rpc(ctx, "session/new", map[string]any{
 		"cwd":        c.WorkDir,
-		"mcpServers": []any{},
+		"mcpServers": servers,
 	})
 	if err != nil {
 		return "", err
