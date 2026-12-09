@@ -45,14 +45,15 @@ func All(d *Deps) []mcp.Tool {
 		{
 			Def: mcp.ToolDef{
 				Name:        "delegate_agy",
-				Description: "Delegate a task to an Antigravity (agy) worker via ACP. The worker runs `agy acp --sandbox` in cwd with the chosen Gemini model (codename neon, carbon or hydrogen; default carbon). Opus models are banned by a hard cost guardrail. Optionally forward MCP servers to the worker with mcp_servers: names only, resolved against the owner's allowlist in the bridge config — unknown names are rejected before anything spawns. Returns the worker's final text.",
+				Description: "Delegate a task to an Antigravity (agy) worker via ACP. The worker runs `agy acp --sandbox` in cwd with the chosen Gemini model (codename neon, carbon or hydrogen; default carbon). Opus models are rejected by a hard cost guardrail unless unlocked as a last resort via allow_expensive. Optionally forward MCP servers to the worker with mcp_servers: names only, resolved against the owner's allowlist in the bridge config — unknown names are rejected before anything spawns. Returns the worker's final text. Routing: carbon/hydrogen suit regular coding and general tasks; Claude Opus (claude-opus-5-5-*) only as last resort for research, planning and heavy reasoning, and only with allow_expensive.",
 				InputSchema: json.RawMessage(`{
 					"type": "object",
 					"properties": {
 						"prompt": {"type": "string", "description": "The task for the worker."},
-						"model": {"type": "string", "enum": ["neon", "carbon", "hydrogen"], "default": "carbon", "description": "Antigravity model codename."},
+						"model": {"type": "string", "default": "carbon", "description": "Antigravity model: a codename (neon, carbon, hydrogen) or a full modelId such as claude-opus-5-5-medium. Opus modelIds are last-resort only and require allow_expensive=true."},
 						"cwd": {"type": "string", "description": "Working directory (repository) the worker runs in."},
 						"mcp_servers": {"type": "array", "items": {"type": "string"}, "description": "Names of MCP servers to forward to the worker. Must exist in the bridge config allowlist."},
+						"allow_expensive": {"type": "boolean", "default": false, "description": "Last-resort escape hatch: set true ONLY when cheaper models cannot handle the task. Unlocks the banned expensive model for this one call (agy: Claude Opus; kiro: gpt-5.6-sol). Usage is logged."},
 						"timeout_seconds": {"type": "integer", "default": 900}
 					},
 					"required": ["prompt", "cwd"]
@@ -63,7 +64,7 @@ func All(d *Deps) []mcp.Tool {
 		{
 			Def: mcp.ToolDef{
 				Name:        "delegate_kiro",
-				Description: "Delegate a task to a kiro-cli worker (headless). model is a kiro model_id (default claude-sonnet-5.5 when no agent profile is given; with an agent profile and no explicit model, the profile's pinned model applies); gpt-5.6-sol is banned by a hard cost guardrail. The worker gets a restricted tool set (fs_read, fs_write, grep, glob, code); set allow_shell=true only when the task truly needs shell execution. Optionally run the worker under a kiro agent profile (agent) so it uses that profile's own prompt, tools and MCP servers. Returns the worker's final text and its session_id (usable with kiro_continue).",
+				Description: "Delegate a task to a kiro-cli worker (headless). model is a kiro model_id (default claude-sonnet-5.5 when no agent profile is given; with an agent profile and no explicit model, the profile's pinned model applies); gpt-5.6-sol is rejected by a hard cost guardrail unless unlocked as a last resort via allow_expensive. The worker gets a restricted tool set (fs_read, fs_write, grep, glob, code); set allow_shell=true only when the task truly needs shell execution. Optionally run the worker under a kiro agent profile (agent) so it uses that profile's own prompt, tools and MCP servers. Returns the worker's final text and its session_id (usable with kiro_continue). Routing: prefer cheap coding models (qwen3-coder-next, claude-haiku-5.5, minimax-m2.1/m2.5, deepseek-3.2; amazon-ergo for huge context); escalate to claude-sonnet-5.5 when hard; gpt-5.6-sol only as last resort with allow_expensive.",
 				InputSchema: json.RawMessage(`{
 					"type": "object",
 					"properties": {
@@ -73,6 +74,7 @@ func All(d *Deps) []mcp.Tool {
 						"effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Optional effort level."},
 						"agent": {"type": "string", "description": "Optional kiro agent profile name (--agent), e.g. reviewer, bulk-coder, researcher."},
 						"allow_shell": {"type": "boolean", "default": false, "description": "Also trust the shell/execute tool."},
+						"allow_expensive": {"type": "boolean", "default": false, "description": "Last-resort escape hatch: set true ONLY when cheaper models cannot handle the task. Unlocks the banned expensive model for this one call (agy: Claude Opus; kiro: gpt-5.6-sol). Usage is logged."},
 						"timeout_seconds": {"type": "integer", "default": 900}
 					},
 					"required": ["prompt", "cwd"]
@@ -83,7 +85,7 @@ func All(d *Deps) []mcp.Tool {
 		{
 			Def: mcp.ToolDef{
 				Name:        "kiro_continue",
-				Description: "Continue an existing kiro-cli session (from a previous delegate_kiro) with a follow-up prompt, via --resume-id. The same cost guardrail applies to model.",
+				Description: "Continue an existing kiro-cli session (from a previous delegate_kiro) with a follow-up prompt, via --resume-id. The same cost guardrail applies to model, including the allow_expensive last-resort escape hatch.",
 				InputSchema: json.RawMessage(`{
 					"type": "object",
 					"properties": {
@@ -92,6 +94,7 @@ func All(d *Deps) []mcp.Tool {
 						"cwd": {"type": "string", "description": "Working directory the session runs in."},
 						"model": {"type": "string", "description": "Optional kiro model_id override."},
 						"agent": {"type": "string", "description": "Optional kiro agent profile name (--agent)."},
+						"allow_expensive": {"type": "boolean", "default": false, "description": "Last-resort escape hatch: set true ONLY when cheaper models cannot handle the task. Unlocks the banned expensive model for this one call (agy: Claude Opus; kiro: gpt-5.6-sol). Usage is logged."},
 						"timeout_seconds": {"type": "integer", "default": 900}
 					},
 					"required": ["session_id", "prompt", "cwd"]
@@ -117,6 +120,7 @@ type agyArgs struct {
 	Model          string   `json:"model"`
 	CWD            string   `json:"cwd"`
 	MCPServers     []string `json:"mcp_servers"`
+	AllowExpensive bool     `json:"allow_expensive"`
 	TimeoutSeconds int      `json:"timeout_seconds"`
 }
 
@@ -127,6 +131,7 @@ type kiroArgs struct {
 	Effort         string `json:"effort"`
 	Agent          string `json:"agent"`
 	AllowShell     bool   `json:"allow_shell"`
+	AllowExpensive bool   `json:"allow_expensive"`
 	TimeoutSeconds int    `json:"timeout_seconds"`
 }
 
@@ -136,6 +141,7 @@ type continueArgs struct {
 	CWD            string `json:"cwd"`
 	Model          string `json:"model"`
 	Agent          string `json:"agent"`
+	AllowExpensive bool   `json:"allow_expensive"`
 	TimeoutSeconds int    `json:"timeout_seconds"`
 }
 
@@ -195,7 +201,7 @@ func (d *Deps) delegateAgy(ctx context.Context, raw json.RawMessage) mcp.CallRes
 	if a.Model == "" {
 		a.Model = DefaultAgyModel
 	}
-	entry := logx.Entry{Tool: "delegate_agy", Pool: "agy", Model: a.Model, CWD: a.CWD, Prompt: logx.Preview(a.Prompt)}
+	entry := logx.Entry{Tool: "delegate_agy", Pool: "agy", Model: a.Model, CWD: a.CWD, Prompt: logx.Preview(a.Prompt), Expensive: a.AllowExpensive}
 	defer func() {
 		entry.DurationMS = time.Since(start).Milliseconds()
 		d.Logger.Log(entry)
@@ -204,7 +210,7 @@ func (d *Deps) delegateAgy(ctx context.Context, raw json.RawMessage) mcp.CallRes
 		entry.Status, entry.Error = "error", "prompt is required"
 		return errRes(entry.Error)
 	}
-	if err := guard.CheckAgyModel(a.Model); err != nil {
+	if err := guard.CheckAgyModel(a.Model, a.AllowExpensive); err != nil {
 		entry.Status, entry.Error = "rejected", err.Error()
 		return errRes(err.Error())
 	}
@@ -246,6 +252,9 @@ func (d *Deps) delegateAgy(ctx context.Context, raw json.RawMessage) mcp.CallRes
 	if len(a.MCPServers) > 0 {
 		header += fmt.Sprintf(" mcp_servers=%s", strings.Join(a.MCPServers, ","))
 	}
+	if a.AllowExpensive {
+		header += " expensive=last-resort"
+	}
 	header += "]"
 	return mcp.CallResult{Text: header + "\n" + res.Text}
 }
@@ -272,6 +281,7 @@ func (d *Deps) kiroContinue(ctx context.Context, raw json.RawMessage) mcp.CallRe
 		Model:          a.Model,
 		CWD:            a.CWD,
 		Agent:          a.Agent,
+		AllowExpensive: a.AllowExpensive,
 		TimeoutSeconds: a.TimeoutSeconds,
 	})
 }
@@ -279,7 +289,7 @@ func (d *Deps) kiroContinue(ctx context.Context, raw json.RawMessage) mcp.CallRe
 func (d *Deps) runKiro(ctx context.Context, tool, resumeID string, a kiroArgs) mcp.CallResult {
 	start := time.Now()
 	a.Model = resolveKiroModel(a.Model, a.Agent)
-	entry := logx.Entry{Tool: tool, Pool: "kiro", Model: modelLabel(a.Model), CWD: a.CWD, Prompt: logx.Preview(a.Prompt), Agent: a.Agent}
+	entry := logx.Entry{Tool: tool, Pool: "kiro", Model: modelLabel(a.Model), CWD: a.CWD, Prompt: logx.Preview(a.Prompt), Agent: a.Agent, Expensive: a.AllowExpensive}
 	defer func() {
 		entry.DurationMS = time.Since(start).Milliseconds()
 		d.Logger.Log(entry)
@@ -292,7 +302,7 @@ func (d *Deps) runKiro(ctx context.Context, tool, resumeID string, a kiroArgs) m
 	// chose: an empty model defers to the agent profile's pinned
 	// model, which is the owner's own configuration.
 	if a.Model != "" {
-		if err := guard.CheckKiroModel(a.Model); err != nil {
+		if err := guard.CheckKiroModel(a.Model, a.AllowExpensive); err != nil {
 			entry.Status, entry.Error = "rejected", err.Error()
 			return errRes(err.Error())
 		}
@@ -328,6 +338,9 @@ func (d *Deps) runKiro(ctx context.Context, tool, resumeID string, a kiroArgs) m
 	}
 	if res.RawFallback {
 		header += " note=unparsed_raw_stdout"
+	}
+	if a.AllowExpensive {
+		header += " expensive=last-resort"
 	}
 	header += "]"
 	text := header + "\n" + res.Text

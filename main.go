@@ -6,7 +6,8 @@
 //   - delegate_kiro / kiro_continue / kiro_models: kiro-cli workers
 //
 // Cost guardrails are enforced in code: agy Opus models and the kiro
-// model gpt-5.6-sol are rejected before any process is spawned.
+// model gpt-5.6-sol are last-resort only — rejected before any
+// process is spawned unless the call sets allow_expensive=true.
 //
 // Configuration (environment):
 //
@@ -41,7 +42,7 @@ import (
 )
 
 // version is stamped at release time via -ldflags "-X main.version=<semver>".
-var version = "0.2.2-dev"
+var version = "0.2.3-dev"
 
 func envOr(key, def string) string {
 	if v := os.Getenv(key); v != "" {

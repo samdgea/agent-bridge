@@ -3,10 +3,13 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/samdgea/agent-bridge/internal/config"
+	"github.com/samdgea/agent-bridge/internal/logx"
 	"github.com/samdgea/agent-bridge/internal/mcp"
 )
 
@@ -74,6 +77,109 @@ func TestResolveKiroModel(t *testing.T) {
 	}
 	if got := modelLabel("claude-sonnet-5.5"); got != "claude-sonnet-5.5" {
 		t.Errorf("modelLabel(set) = %q, want unchanged", got)
+	}
+}
+
+// Last-resort escape hatch (v0.2.3): Opus via delegate_agy is
+// rejected by the guardrail without allow_expensive, and passes the
+// guardrail with it (then fails only at the spawn step, because the
+// test deps point at a nonexistent agy binary).
+func TestDelegateAgyOpusLastResort(t *testing.T) {
+	d := &Deps{AgyBin: "/definitely/not/agy", KiroBin: "/definitely/not/kiro"}
+	h := handlerByName(t, d, "delegate_agy")
+
+	res := call(t, h, map[string]any{
+		"prompt": "halo",
+		"model":  "claude-opus-5-5-medium",
+		"cwd":    t.TempDir(),
+	})
+	if !res.IsError || !strings.Contains(res.Text, "cost guardrail") {
+		t.Fatalf("opus without allow_expensive should be guardrail-rejected, got %+v", res)
+	}
+
+	res = call(t, h, map[string]any{
+		"prompt":          "halo",
+		"model":           "claude-opus-5-5-medium",
+		"cwd":             t.TempDir(),
+		"allow_expensive": true,
+	})
+	if !res.IsError || strings.Contains(res.Text, "cost guardrail") || !strings.Contains(res.Text, "delegate_agy failed") {
+		t.Fatalf("opus with allow_expensive should pass the guardrail and fail at spawn, got %+v", res)
+	}
+}
+
+// Same hatch on the kiro side: gpt-5.6-sol is rejected without the
+// flag and unlocked with it, for both delegate_kiro and kiro_continue.
+func TestDelegateKiroSolLastResort(t *testing.T) {
+	d := &Deps{AgyBin: "/definitely/not/agy", KiroBin: "/definitely/not/kiro"}
+
+	h := handlerByName(t, d, "delegate_kiro")
+	res := call(t, h, map[string]any{
+		"prompt": "halo",
+		"model":  "gpt-5.6-sol",
+		"cwd":    t.TempDir(),
+	})
+	if !res.IsError || !strings.Contains(res.Text, "cost guardrail") {
+		t.Fatalf("gpt-5.6-sol without allow_expensive should be guardrail-rejected, got %+v", res)
+	}
+	res = call(t, h, map[string]any{
+		"prompt":          "halo",
+		"model":           "gpt-5.6-sol",
+		"cwd":             t.TempDir(),
+		"allow_expensive": true,
+	})
+	if !res.IsError || strings.Contains(res.Text, "cost guardrail") || !strings.Contains(res.Text, "delegate_kiro failed") {
+		t.Fatalf("gpt-5.6-sol with allow_expensive should pass the guardrail and fail at spawn, got %+v", res)
+	}
+
+	hc := handlerByName(t, d, "kiro_continue")
+	res = call(t, hc, map[string]any{
+		"session_id": "sess-x",
+		"prompt":     "lanjut",
+		"model":      "gpt-5.6-sol",
+		"cwd":        t.TempDir(),
+	})
+	if !res.IsError || !strings.Contains(res.Text, "cost guardrail") {
+		t.Fatalf("kiro_continue gpt-5.6-sol without allow_expensive should be guardrail-rejected, got %+v", res)
+	}
+}
+
+// A last-resort call must be visible in the delegation log: the
+// entry carries "expensive":true. A normal call omits the field.
+func TestLastResortLoggedAsExpensive(t *testing.T) {
+	stateDir := t.TempDir()
+	logger := logx.New(stateDir)
+	if logger == nil {
+		t.Fatal("logx.New returned nil")
+	}
+	d := &Deps{AgyBin: "/definitely/not/agy", KiroBin: "/definitely/not/kiro", Logger: logger}
+	h := handlerByName(t, d, "delegate_agy")
+
+	call(t, h, map[string]any{
+		"prompt":          "halo",
+		"model":           "claude-opus-5-5-medium",
+		"cwd":             t.TempDir(),
+		"allow_expensive": true,
+	})
+	call(t, h, map[string]any{
+		"prompt": "halo",
+		"model":  "carbon",
+		"cwd":    t.TempDir(),
+	})
+
+	b, err := os.ReadFile(filepath.Join(stateDir, "delegations.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("want 2 log lines, got %d: %s", len(lines), b)
+	}
+	if !strings.Contains(lines[0], `"expensive":true`) {
+		t.Errorf("last-resort entry missing expensive flag: %s", lines[0])
+	}
+	if strings.Contains(lines[1], `"expensive"`) {
+		t.Errorf("normal entry should omit the expensive field: %s", lines[1])
 	}
 }
 

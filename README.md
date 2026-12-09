@@ -39,17 +39,27 @@ served via `prompts/list` / `prompts/get`.
 Checked **before any process is spawned**, in `internal/guard`:
 
 - `delegate_agy`: any model name containing `opus` (case-insensitive)
-  is rejected — Opus is banned as too expensive.
+  is rejected — Opus is a **last resort** (research, planning, heavy
+  reasoning), not an everyday model.
 - `delegate_kiro` / `kiro_continue`: the exact model `gpt-5.6-sol`
   (case-insensitive) is rejected — at 4.4x it is the most expensive
   model in the kiro account. Lookalikes (`gpt-5.6-solace`) are allowed:
   the match is exact.
+
+Both last-resort models can be unlocked for a single call with
+`allow_expensive: true` — a deliberate per-call escape hatch for when
+cheaper models genuinely cannot handle the task (policy refined
+2026-12-09; see ORCHESTRATOR-RULES.md). The guardrail still fires in
+code before anything spawns; the flag is never a default.
 
 Every delegation — success, guardrail rejection, or failure — is logged
 as one JSON line to `<stateDir>/delegations.jsonl`. Only the first 120
 characters of each prompt are recorded. Kiro calls also record the
 `agent` profile used; `delegate_agy` calls record the **names** of
 any forwarded MCP servers — never their definitions or env values.
+Calls made with `allow_expensive: true` are logged with
+`"expensive": true` and their result header carries
+`expensive=last-resort`, so last-resort usage is auditable.
 
 ## Worker permissions (kiro)
 

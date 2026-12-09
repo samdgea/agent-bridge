@@ -32,6 +32,10 @@ type Entry struct {
 	// to an agy worker. Names only — never their definitions or env
 	// values, which may carry secrets.
 	MCPServers []string `json:"mcp_servers,omitempty"`
+	// Expensive records that the call deliberately unlocked a
+	// last-resort expensive model via allow_expensive=true (agy Opus
+	// or kiro gpt-5.6-sol), so such usage is auditable.
+	Expensive bool `json:"expensive,omitempty"`
 }
 
 // Logger appends entries to delegations.jsonl in a state directory.
