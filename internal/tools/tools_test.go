@@ -55,6 +55,28 @@ func TestDelegateAgyUnknownMCPServerFailsBeforeSpawn(t *testing.T) {
 	}
 }
 
+func TestResolveKiroModel(t *testing.T) {
+	cases := []struct {
+		name, model, agent, want string
+	}{
+		{"explicit model wins", "claude-haiku-5.5", "", "claude-haiku-5.5"},
+		{"explicit model wins over agent", "claude-haiku-5.5", "reviewer", "claude-haiku-5.5"},
+		{"empty without agent gets default", "", "", DefaultKiroModel},
+		{"empty with agent stays empty (profile decides)", "", "bulk-coder", ""},
+	}
+	for _, c := range cases {
+		if got := resolveKiroModel(c.model, c.agent); got != c.want {
+			t.Errorf("%s: resolveKiroModel(%q, %q) = %q, want %q", c.name, c.model, c.agent, got, c.want)
+		}
+	}
+	if got := modelLabel(""); got != "profile" {
+		t.Errorf("modelLabel(\"\") = %q, want profile", got)
+	}
+	if got := modelLabel("claude-sonnet-5.5"); got != "claude-sonnet-5.5" {
+		t.Errorf("modelLabel(set) = %q, want unchanged", got)
+	}
+}
+
 func TestDelegateAgyMCPServersWithoutConfig(t *testing.T) {
 	d := &Deps{AgyBin: "/definitely/not/agy", KiroBin: "/definitely/not/kiro"}
 	h := handlerByName(t, d, "delegate_agy")

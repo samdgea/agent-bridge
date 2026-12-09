@@ -1,0 +1,6 @@
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-stub-123","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Halo, ini "}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-stub-123","update":{"sessionUpdate":"tool_call","toolCallId":"tc1","title":"fs_read","kind":"read"}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-stub-123","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"(berpikir)"}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-stub-123","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"jawaban stub "}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-stub-123","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"kiro."}}}}
+{"jsonrpc":"2.0","result":{"stopReason":"end_turn"}}

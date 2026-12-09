@@ -63,12 +63,12 @@ func All(d *Deps) []mcp.Tool {
 		{
 			Def: mcp.ToolDef{
 				Name:        "delegate_kiro",
-				Description: "Delegate a task to a kiro-cli worker (headless). model is a kiro model_id (default claude-sonnet-5.5); gpt-5.6-sol is banned by a hard cost guardrail. The worker gets a restricted tool set (fs_read, fs_write, grep, glob, code); set allow_shell=true only when the task truly needs shell execution. Optionally run the worker under a kiro agent profile (agent) so it uses that profile's own prompt, tools and MCP servers. Returns the worker's final text and its session_id (usable with kiro_continue).",
+				Description: "Delegate a task to a kiro-cli worker (headless). model is a kiro model_id (default claude-sonnet-5.5 when no agent profile is given; with an agent profile and no explicit model, the profile's pinned model applies); gpt-5.6-sol is banned by a hard cost guardrail. The worker gets a restricted tool set (fs_read, fs_write, grep, glob, code); set allow_shell=true only when the task truly needs shell execution. Optionally run the worker under a kiro agent profile (agent) so it uses that profile's own prompt, tools and MCP servers. Returns the worker's final text and its session_id (usable with kiro_continue).",
 				InputSchema: json.RawMessage(`{
 					"type": "object",
 					"properties": {
 						"prompt": {"type": "string", "description": "The task for the worker."},
-						"model": {"type": "string", "default": "claude-sonnet-5.5", "description": "Kiro model_id; see kiro_models."},
+						"model": {"type": "string", "description": "Kiro model_id; see kiro_models. Omit to use the default, or the agent profile's pinned model when agent is set."},
 						"cwd": {"type": "string", "description": "Working directory (repository) the worker runs in."},
 						"effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Optional effort level."},
 						"agent": {"type": "string", "description": "Optional kiro agent profile name (--agent), e.g. reviewer, bulk-coder, researcher."},
@@ -137,6 +137,30 @@ type continueArgs struct {
 	Model          string `json:"model"`
 	Agent          string `json:"agent"`
 	TimeoutSeconds int    `json:"timeout_seconds"`
+}
+
+// resolveKiroModel applies the kiro model defaulting rule: an
+// explicit model always wins; with no model and no agent profile the
+// bridge default applies; with an agent profile and no explicit model
+// the result stays empty so the runner omits --model and the
+// profile's own pinned model decides.
+func resolveKiroModel(model, agent string) string {
+	if model != "" {
+		return model
+	}
+	if agent != "" {
+		return ""
+	}
+	return DefaultKiroModel
+}
+
+// modelLabel renders the effective model for headers and logs: an
+// empty model means the agent profile's pinned model was used.
+func modelLabel(model string) string {
+	if model == "" {
+		return "profile"
+	}
+	return model
 }
 
 func timeoutOrDefault(sec int) time.Duration {
@@ -231,9 +255,7 @@ func (d *Deps) delegateKiro(ctx context.Context, raw json.RawMessage) mcp.CallRe
 	if err := json.Unmarshal(raw, &a); err != nil {
 		return errRes("invalid arguments: " + err.Error())
 	}
-	if a.Model == "" {
-		a.Model = DefaultKiroModel
-	}
+	a.Model = resolveKiroModel(a.Model, a.Agent)
 	return d.runKiro(ctx, "delegate_kiro", "", a)
 }
 
@@ -256,10 +278,8 @@ func (d *Deps) kiroContinue(ctx context.Context, raw json.RawMessage) mcp.CallRe
 
 func (d *Deps) runKiro(ctx context.Context, tool, resumeID string, a kiroArgs) mcp.CallResult {
 	start := time.Now()
-	if a.Model == "" {
-		a.Model = DefaultKiroModel
-	}
-	entry := logx.Entry{Tool: tool, Pool: "kiro", Model: a.Model, CWD: a.CWD, Prompt: logx.Preview(a.Prompt), Agent: a.Agent}
+	a.Model = resolveKiroModel(a.Model, a.Agent)
+	entry := logx.Entry{Tool: tool, Pool: "kiro", Model: modelLabel(a.Model), CWD: a.CWD, Prompt: logx.Preview(a.Prompt), Agent: a.Agent}
 	defer func() {
 		entry.DurationMS = time.Since(start).Milliseconds()
 		d.Logger.Log(entry)
@@ -268,9 +288,14 @@ func (d *Deps) runKiro(ctx context.Context, tool, resumeID string, a kiroArgs) m
 		entry.Status, entry.Error = "error", "prompt is required"
 		return errRes(entry.Error)
 	}
-	if err := guard.CheckKiroModel(a.Model); err != nil {
-		entry.Status, entry.Error = "rejected", err.Error()
-		return errRes(err.Error())
+	// The guardrail only applies to a model the bridge actually
+	// chose: an empty model defers to the agent profile's pinned
+	// model, which is the owner's own configuration.
+	if a.Model != "" {
+		if err := guard.CheckKiroModel(a.Model); err != nil {
+			entry.Status, entry.Error = "rejected", err.Error()
+			return errRes(err.Error())
+		}
 	}
 	if err := checkCWD(a.CWD); err != nil {
 		entry.Status, entry.Error = "error", err.Error()
@@ -291,7 +316,7 @@ func (d *Deps) runKiro(ctx context.Context, tool, resumeID string, a kiroArgs) m
 		return errRes(tool + " failed: " + err.Error())
 	}
 	entry.Status = "ok"
-	header := fmt.Sprintf("[%s model=%s duration=%s", tool, res.Model, res.Duration.Round(time.Millisecond))
+	header := fmt.Sprintf("[%s model=%s duration=%s", tool, modelLabel(res.Model), res.Duration.Round(time.Millisecond))
 	if a.Agent != "" {
 		header += " agent=" + a.Agent
 	}

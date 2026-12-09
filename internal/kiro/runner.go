@@ -77,8 +77,14 @@ func Run(ctx context.Context, bin string, req Request) (*Result, error) {
 		"chat",
 		"--no-interactive",
 		"--output-format", "stream-json",
-		"--model", req.Model,
 		"--trust-tools", TrustTools(req.AllowShell),
+	}
+	// --model is only passed when the caller chose one: with an
+	// agent profile and no explicit model, the profile's own pinned
+	// model must win, and kiro-cli only honors it when the flag is
+	// absent entirely.
+	if req.Model != "" {
+		args = append(args, "--model", req.Model)
 	}
 	if req.Effort != "" {
 		args = append(args, "--effort", req.Effort)
@@ -106,7 +112,10 @@ func Run(ctx context.Context, bin string, req Request) (*Result, error) {
 		ToolCalls: parsed.ToolCalls,
 		Duration:  time.Since(start),
 	}
-	if parsed.Text != "" {
+	if parsed.FinalText != "" {
+		// runFinished finalText is the authoritative complete answer.
+		res.Text = parsed.FinalText
+	} else if parsed.Text != "" {
 		res.Text = parsed.Text
 	} else if stdout.Len() > 0 {
 		res.Text = truncate(stdout.String(), 8000)

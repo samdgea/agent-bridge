@@ -2,12 +2,15 @@
 // `kiro-cli chat` headless with --output-format stream-json and parses
 // the resulting JSON Lines stream.
 //
-// The parser is deliberately DEFENSIVE. The exact stream-json schema
-// of kiro-cli 3.9.0 has not been observed directly; the help text says
-// the stream carries "the run's ACP events as JSON Lines", so the
-// parser understands ACP session/update notifications in the shapes
-// they plausibly arrive in, and degrades to raw stdout when nothing
-// parses.
+// The parser is deliberately DEFENSIVE. The stream-json schema of
+// kiro-cli 3.9.0 was observed live on 2026-12-09: when a run uses the
+// engine-v3 path (e.g. under an agent profile), every line is an
+// envelope {"type": ..., "data": {...}} whose sessionUpdate entries
+// carry ACP session/update payloads, and the run ends with a
+// runFinished event whose data.finalText is the authoritative final
+// answer. The parser understands that envelope plus the ACP shapes
+// it plausibly arrives in without it, and degrades to raw stdout
+// when nothing parses.
 package kiro
 
 import (
@@ -19,11 +22,17 @@ import (
 
 // Parsed is the accumulated result of parsing a kiro stream.
 type Parsed struct {
-	Text      string   // concatenated agent message text
+	Text      string   // concatenated agent message text (agent_message_chunk only)
 	SessionID string   // first session id seen, if any
 	ToolCalls []string // names/kinds of tool_call updates seen
 	Events    int      // JSON lines successfully decoded
 	RawLines  int      // total lines read
+	// FinalText is the runFinished event's finalText (engine-v3
+	// envelope): the authoritative complete final answer, preferred
+	// over the chunk-concatenated Text when present.
+	FinalText string
+	// RunStatus is the runFinished event's status (e.g. "success").
+	RunStatus string
 }
 
 // contentBlock mirrors the ACP content block shape.
@@ -41,8 +50,10 @@ type updateBody struct {
 	Kind          string        `json:"kind"`
 }
 
-// wireEvent covers the plausible envelopes of one stream-json line:
+// wireEvent covers the envelopes of one stream-json line:
 //
+//	{"type":"sessionUpdate","data":{"sessionId":..,"update":{..}}}  (engine v3, observed live)
+//	{"type":"runFinished","data":{"sessionId":..,"status":"success","finalText":..}}
 //	{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":..,"update":{..}}}
 //	{"method":"session/update","params":{...}}
 //	{"sessionId":..,"update":{...}}            (bare params)
@@ -50,6 +61,10 @@ type updateBody struct {
 type wireEvent struct {
 	Method string          `json:"method"`
 	Params json.RawMessage `json:"params"`
+
+	// Engine-v3 envelope shape.
+	Type string          `json:"type"`
+	Data json.RawMessage `json:"data"`
 
 	// Bare-params shape.
 	SessionID string      `json:"sessionId"`
@@ -65,6 +80,15 @@ type paramsBody struct {
 	SessionID string      `json:"sessionId"`
 	AltSID    string      `json:"session_id"`
 	Update    *updateBody `json:"update"`
+}
+
+// dataBody mirrors the "data" object of an engine-v3 envelope line.
+type dataBody struct {
+	SessionID string      `json:"sessionId"`
+	AltSID    string      `json:"session_id"`
+	Update    *updateBody `json:"update"`
+	FinalText string      `json:"finalText"`
+	Status    string      `json:"status"`
 }
 
 // ParseStream reads JSON Lines from r and accumulates agent text,
@@ -91,6 +115,25 @@ func ParseStream(r io.Reader) *Parsed {
 }
 
 func (p *Parsed) absorb(ev *wireEvent) {
+	// Engine-v3 envelope: {"type": ..., "data": {...}}.
+	if len(ev.Data) > 0 {
+		var db dataBody
+		if err := json.Unmarshal(ev.Data, &db); err == nil {
+			p.noteSession(db.SessionID, db.AltSID)
+			if db.Update != nil {
+				p.absorbUpdate(db.Update)
+			}
+			if ev.Type == "runFinished" {
+				if db.FinalText != "" {
+					p.FinalText = db.FinalText
+				}
+				if db.Status != "" {
+					p.RunStatus = db.Status
+				}
+			}
+			return
+		}
+	}
 	// Envelope with params: unwrap one level.
 	if len(ev.Params) > 0 {
 		var pb paramsBody

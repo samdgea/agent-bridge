@@ -41,7 +41,7 @@ import (
 )
 
 // version is stamped at release time via -ldflags "-X main.version=<semver>".
-var version = "0.2.0-dev"
+var version = "0.2.1-dev"
 
 func envOr(key, def string) string {
 	if v := os.Getenv(key); v != "" {
