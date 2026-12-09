@@ -81,11 +81,11 @@ Examples live in [`examples/kiro-agents/`](examples/kiro-agents/):
 `reviewer` (read-only review, GitHub MCP), `bulk-coder` (cheap bulk
 coding, no MCP), `researcher` (read-only research, fetch MCP).
 
-> ⚠️ The exact agent-profile schema of kiro-cli 3.9.0 has **not**
-> been verified against a live install. The examples are conservative
-> starting points — reconcile them with `kiro-cli agent --help` on
-> your machine and copy them where your kiro-cli loads profiles
-> from. See `examples/kiro-agents/README.md`.
+> ✅ Verified 2026-12-09: all three examples pass
+> `kiro-cli agent validate --path <file>` on a live kiro-cli 3.9.0
+> install. Copy them where your kiro-cli loads profiles from and
+> confirm with `kiro-cli agent list`. See
+> `examples/kiro-agents/README.md`.
 
 ### Forwarding MCP servers to agy workers (allowlist)
 

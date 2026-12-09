@@ -17,26 +17,24 @@ delegate_kiro { "agent": "reviewer", "prompt": "...", "cwd": "..." }
 | `bulk-coder.json` | Mechanical bulk coding, no MCP | `qwen3-coder-next` | none |
 | `researcher.json` | Read-only research & summaries | `claude-haiku-5.5` | a fetch MCP server (example) |
 
-## ⚠️ Schema caveat — read this first
+## Schema status
 
-The exact agent-profile schema of **kiro-cli 3.9.0 has not been
-verified** against a live install by this project. These files use
-the field names kiro documents for agent configs (`name`,
-`description`, `prompt`, `model`, `tools`, `allowedTools`,
-`mcpServers`, `resources`) as a conservative starting point, but
-treat them as drafts to reconcile with your own kiro-cli:
+**Verified 2026-12-09** on a live kiro-cli 3.9.0 install: all three
+example files pass `kiro-cli agent validate --path <file>` (exit 0,
+silent on success). The field names used here (`name`, `description`,
+`prompt`, `model`, `tools`, `allowedTools`, `mcpServers`,
+`resources`) are accepted by the real validator.
 
-- Run `kiro-cli agent --help` (and `kiro-cli agent create` /
-  `kiro-cli agent list` if present) on your machine and compare the
-  field names, the tool identifiers, and where profile files must
-  live (typically a `.kiro/agents/` folder in the workspace or a
-  user-level agents directory).
-- Adjust the examples to whatever your kiro-cli reports, then copy
-  them into that location.
+Still worth knowing:
 
-The MCP server entries inside the profiles (`github-mcp-server`,
-`mcp-server-fetch`) are illustrative too: install/configure those
-servers the way kiro expects, or replace them with your own.
+- Copy the profiles where your kiro-cli discovers agents (the global
+  agent directory, or a workspace `.kiro/agents/` folder for
+  project-local agents) and confirm with `kiro-cli agent list`.
+- The MCP server entries inside the profiles (`github-mcp-server`,
+  `mcp-server-fetch`) are illustrative: install/configure those
+  servers the way kiro expects, or replace them with your own.
+  Validation checks the profile schema, not whether those MCP
+  servers exist on your machine.
 
 The bridge side needs no schema knowledge: it only forwards the
 profile **name** via `--agent`, and kiro-cli validates the profile.
