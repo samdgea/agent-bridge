@@ -16,10 +16,17 @@ import (
 //  1. Env override: AGY_MODEL_NEON / AGY_MODEL_CARBON /
 //     AGY_MODEL_HYDROGEN (lets the owner pin exact ids on his machine
 //     without a code change — the exact ids are account-dependent).
-//  2. Live `agy models` list: an entry equal to the codename, or the
-//     single entry containing the codename (case-insensitive).
-//  3. Passthrough: the codename itself is handed to session/set_model
-//     and agy validates it; its error is surfaced to the caller.
+//  2. Live `agy models` list: an entry equal to the codename wins.
+//     Otherwise the candidates are the entries containing the
+//     codename (case-insensitive), excluding any entry containing
+//     "orchestrator" (a different surface: e.g.
+//     gemini-pro-orchestrator-neon must never resolve "neon"). A
+//     candidate ending in "-medium" wins (the balanced default
+//     tier); with no -medium candidate the first candidate in list
+//     order wins, so resolution is deterministic.
+//  3. Passthrough: with no candidates, the codename itself is handed
+//     to session/set_model and agy validates it; its error is
+//     surfaced to the caller.
 //
 // A requested name that is not a codename (e.g. a full modelId such as
 // "gemini-3.8-flash-high") is passed through unchanged, mirroring how
@@ -43,11 +50,20 @@ func ResolveModelID(ctx context.Context, bin, requested string, listFn func(cont
 	}
 	var contains []string
 	for _, m := range models {
-		if strings.Contains(strings.ToLower(m), key) {
+		lower := strings.ToLower(m)
+		if strings.Contains(lower, "orchestrator") {
+			continue
+		}
+		if strings.Contains(lower, key) {
 			contains = append(contains, m)
 		}
 	}
-	if len(contains) == 1 {
+	for _, m := range contains {
+		if strings.HasSuffix(strings.ToLower(m), "-medium") {
+			return m
+		}
+	}
+	if len(contains) > 0 {
 		return contains[0]
 	}
 	return key
